@@ -1,0 +1,69 @@
+name: Import VRM Assets & Deploy GitHub Pages
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  import-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Import VRM and VRMA assets if missing
+        run: |
+          set -e
+          if [ ! -f akari_v12_r5.vrm ]; then
+            BIN="akari-gh-1797163336"
+            EXPECTED="b678083fdaf053fc457e8cc8b31412d6499073df15d873ba410f76507019a13d"
+            mkdir -p /tmp/dl
+            for p in aa ab ac ad ae af; do
+              curl -sSL --retry 3 "https://filebin.net/$BIN/vrm.part.$p" -o "/tmp/dl/vrm.part.$p" &
+            done
+            for f in akari_idle_r5.vrma akari_dance_r5.vrma akari_wave_r5.vrma; do
+              curl -sSL --retry 3 "https://filebin.net/$BIN/$f" -o "$f" &
+            done
+            wait
+            cat /tmp/dl/vrm.part.* > akari_v12_r5.vrm
+            ACTUAL=$(sha256sum akari_v12_r5.vrm | awk '{print $1}')
+            echo "ACTUAL_SHA=$ACTUAL"
+            test "$ACTUAL" = "$EXPECTED"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add akari_v12_r5.vrm akari_idle_r5.vrma akari_dance_r5.vrma akari_wave_r5.vrma
+            git commit -m "chore: import verified Akari v12 R5-04 VRM & VRMA assets [skip ci]"
+            git push origin main
+          fi
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Prepare static site
+        run: |
+          mkdir -p _site
+          cp index.html akari_v12_r5.vrm akari_idle_r5.vrma akari_dance_r5.vrma akari_wave_r5.vrma _site/
+          touch _site/.nojekyll
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
