@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Akari 3D</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #141220; color: #eceaf5; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  #canvas-wrap { position: fixed; inset: 0; }
+  .hud-top {
+    position: fixed; top: 0; left: 0; right: 0; padding: 12px 14px;
+    background: linear-gradient(180deg, rgba(20,18,32,0.9) 0%, rgba(20,18,32,0) 100%);
+    pointer-events: none; z-index: 10;
+  }
+  .title { font-size: 15px; font-weight: 700; letter-spacing: 0.3px; }
+  .sub { font-size: 11px; color: #9c98b5; margin-top: 2px; }
+  #status {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    background: rgba(25,22,40,0.92); border: 1px solid rgba(155,111,212,0.4);
+    padding: 12px 18px; border-radius: 12px; font-size: 13px; z-index: 20;
+    text-align: center;
+  }
+  .hud-bottom {
+    position: fixed; bottom: 0; left: 0; right: 0; padding: 10px 10px 14px;
+    background: linear-gradient(0deg, rgba(16,14,26,0.96) 70%, rgba(16,14,26,0) 100%);
+    z-index: 10; display: flex; flex-direction: column; gap: 7px;
+  }
+  .row { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+  .row::-webkit-scrollbar { display: none; }
+  .row-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.8px; color: #8c86a8; margin-bottom: -4px; padding-left: 2px; }
+  button {
+    flex: 0 0 auto; background: rgba(38,34,58,0.85); color: #e4e1f2;
+    border: 1px solid rgba(155,111,212,0.28); border-radius: 18px;
+    padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  button.active { background: #7c4dff; border-color: #a98aff; color: #fff; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.6.1/lib/three-vrm.module.min.js",
+    "@pixiv/three-vrm-animation": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm-animation@3.6.1/lib/three-vrm-animation.module.min.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="canvas-wrap"></div>
+<div class="hud-top">
+  <div class="title">AKARI 3D</div>
+  <div class="sub">Интерактивная 3D-модель • вращайте и приближайте</div>
+</div>
+<div id="status">Загрузка Akari 3D...</div>
+
+<div class="hud-bottom">
+  <div class="row-label">Анимация</div>
+  <div class="row" id="anim-row">
+    <button data-anim="idle" class="active">Idle</button>
+    <button data-anim="wave">Помахать</button>
+    <button data-anim="dance">Танец</button>
+    <button data-anim="tpose">T-Pose</button>
+  </div>
+  <div class="row-label">Эмоции</div>
+  <div class="row" id="expr-row">
+    <button data-expr="neutral" class="active">Спокойная</button>
+    <button data-expr="happy">Улыбка</button>
+    <button data-expr="angry">Сердится</button>
+    <button data-expr="sad">Грустит</button>
+    <button data-expr="surprised">Удивлена</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-vrm-animation';
+
+const wrap = document.getElementById('canvas-wrap');
+const statusEl = document.getElementById('status');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.03;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+wrap.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x161424);
+
+const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.04, 30);
+camera.position.set(0, 1.04, 2.65);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.86, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 0.22;
+controls.maxDistance = 5.0;
+controls.update();
+
+const keyLight = new THREE.DirectionalLight(0xfff6ec, 1.55);
+keyLight.position.set(1.5, 2.7, 2.1);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.near = 0.5;
+keyLight.shadow.camera.far = 7.0;
+keyLight.shadow.camera.left = -1.2;
+keyLight.shadow.camera.right = 1.2;
+keyLight.shadow.camera.top = 1.8;
+keyLight.shadow.camera.bottom = -0.2;
+keyLight.shadow.bias = -0.0008;
+keyLight.shadow.normalBias = 0.03;
+keyLight.shadow.radius = 2.5;
+scene.add(keyLight);
+
+const fillLight = new THREE.DirectionalLight(0xffece4, 0.44);
+fillLight.position.set(-1.5, 1.35, 2.2);
+scene.add(fillLight);
+
+const rimLight = new THREE.DirectionalLight(0xb27dff, 1.45);
+rimLight.position.set(-0.7, 1.9, -2.5);
+scene.add(rimLight);
+
+scene.add(new THREE.HemisphereLight(0xebe6ff, 0x2c223e, 0.52));
+
+const shadowPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(6, 6),
+  new THREE.ShadowMaterial({ opacity: 0.30 })
+);
+shadowPlane.rotation.x = -Math.PI / 2;
+shadowPlane.position.y = 0.001;
+shadowPlane.receiveShadow = true;
+scene.add(shadowPlane);
+scene.add(new THREE.GridHelper(4, 16, 0x3b3358, 0x242038));
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  0.20, 0.45, 0.88
+);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+const REF_VISIBLE = new Set(['Ref_Top', 'Ref_Skirt', 'Ref_Stockings', 'Ref_Shoes', 'Hair_Bows']);
+const ALL_OUTFIT_NAMES = [
+  'Ref_Top', 'Ref_Skirt', 'Ref_Stockings', 'Ref_Shoes',
+  'Outfit_Top', 'Outfit_Bottom', 'Outfit_Shoes', 'Hair_Bows'
+];
+
+let currentVrm = null;
+let mixer = null;
+const vrmaActions = {};
+let activeAction = null;
+let currentAnim = 'idle';
+let currentExpr = 'neutral';
+let simTime = 0;
+let blinkTimer = 0;
+const outfitParts = {};
+let bodyMesh = null;
+const jointBaseGravity = new WeakMap();
+const breastJoints = [];
+
+function setExpressionValue(name, value) {
+  try {
+    currentVrm?.expressionManager?.setValue(name, value);
+  } catch (_) {}
+}
+
+function setCompressionWeight(name, val) {
+  if (!currentVrm) return;
+  setExpressionValue(name, val);
+  for (const m of [bodyMesh, outfitParts['Ref_Stockings']]) {
+    if (m && m.morphTargetDictionary && m.morphTargetInfluences) {
+      const idx = m.morphTargetDictionary[name];
+      if (idx !== undefined) m.morphTargetInfluences[idx] = val;
+    }
+  }
+}
+
+function applyRefOutfit() {
+  for (const name of ALL_OUTFIT_NAMES) {
+    if (outfitParts[name]) outfitParts[name].visible = REF_VISIBLE.has(name);
+  }
+  setCompressionWeight('Comp_Corset', 1.0);
+  setCompressionWeight('Comp_Stockings', 1.0);
+  setCompressionWeight('Comp_Shoes', 1.0);
+  for (const j of breastJoints) {
+    j.settings.stiffness = 1.35;
+    j.settings.dragForce = 0.65;
+    j.settings.gravityPower = 0.05;
+  }
+}
+
+function setAnim(animName, instant = false) {
+  currentAnim = animName;
+  document.querySelectorAll('#anim-row button[data-anim]').forEach(b => {
+    b.classList.toggle('active', b.dataset.anim === animName);
+  });
+  if (!currentVrm || !mixer) return;
+  if (animName === 'tpose') {
+    if (activeAction) { activeAction.stop(); activeAction = null; }
+    currentVrm.humanoid.resetNormalizedPose();
+    return;
+  }
+  const next = vrmaActions[animName];
+  if (!next) return;
+  if (activeAction === next) {
+    if (instant) next.reset().play();
+    return;
+  }
+  next.reset().setEffectiveTimeScale(1.0).setEffectiveWeight(1.0).play();
+  if (activeAction && !instant) {
+    activeAction.crossFadeTo(next, 0.25, false);
+  } else if (activeAction) {
+    activeAction.stop();
+  }
+  activeAction = next;
+}
+
+const BUILD_ID = '20261213-r5-04';
+const loader = new GLTFLoader();
+loader.register((parser) => new VRMLoaderPlugin(parser));
+loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
+
+async function loadVrmaClip(url, name) {
+  const gltf = await loader.loadAsync(url);
+  const vrmAnim = gltf.userData.vrmAnimations?.[0];
+  if (!vrmAnim) throw new Error(`No VRMAnimation in ${url}`);
+  const clip = createVRMAnimationClip(vrmAnim, currentVrm);
+  const action = mixer.clipAction(clip);
+  action.setLoop(THREE.LoopRepeat, Infinity);
+  vrmaActions[name] = action;
+}
+
+loader.load(
+  './akari_v12_r5.vrm?v=' + BUILD_ID,
+  async (gltf) => {
+    const vrm = gltf.userData.vrm;
+    VRMUtils.removeUnnecessaryVertices(gltf.scene);
+    vrm.scene.scale.set(1, 1, 1);
+
+    vrm.scene.traverse((obj) => {
+      if (obj.isMesh) {
+        obj.frustumCulled = false;
+        obj.castShadow = true;
+        obj.receiveShadow = obj.name !== 'Akari_Body';
+        if (obj.name === 'Akari_Body') bodyMesh = obj;
+      }
+      if (ALL_OUTFIT_NAMES.includes(obj.name)) {
+        outfitParts[obj.name] = obj;
+      }
+    });
+
+    if (vrm.springBoneManager) {
+      for (const j of vrm.springBoneManager.joints) {
+        jointBaseGravity.set(j, j.settings.gravityPower);
+        if (/^V(?:11|12)_Soft_Breast_/.test(j.bone?.name || '')) {
+          breastJoints.push(j);
+        }
+      }
+    }
+
+    if (vrm.meta?.metaVersion === '0') vrm.scene.rotation.y = Math.PI;
+    scene.add(vrm.scene);
+    currentVrm = vrm;
+    if (vrm.lookAt) vrm.lookAt.target = camera;
+
+    mixer = new THREE.AnimationMixer(vrm.scene);
+    statusEl.textContent = 'Загрузка анимаций...';
+    await Promise.all([
+      loadVrmaClip('./akari_idle_r5.vrma?v=' + BUILD_ID, 'idle'),
+      loadVrmaClip('./akari_wave_r5.vrma?v=' + BUILD_ID, 'wave'),
+      loadVrmaClip('./akari_dance_r5.vrma?v=' + BUILD_ID, 'dance'),
+    ]);
+
+    applyRefOutfit();
+    setAnim('idle', true);
+    statusEl.style.display = 'none';
+  },
+  (prog) => {
+    if (prog.total) {
+      statusEl.textContent = `Загрузка Akari 3D: ${Math.round((prog.loaded / prog.total) * 100)}%`;
+    }
+  },
+  (err) => {
+    statusEl.textContent = 'Ошибка загрузки 3D-модели: ' + (err?.message || err);
+    console.error(err);
+  }
+);
+
+document.querySelectorAll('#anim-row button[data-anim]').forEach((btn) => {
+  btn.addEventListener('click', () => setAnim(btn.dataset.anim));
+});
+document.querySelectorAll('#expr-row button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#expr-row button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    currentExpr = btn.dataset.expr;
+    if (currentVrm?.expressionManager) {
+      ['happy', 'angry', 'sad', 'surprised', 'relaxed'].forEach(e => setExpressionValue(e, 0));
+      if (currentExpr !== 'neutral') setExpressionValue(currentExpr, 1.0);
+    }
+  });
+});
+
+function integrateSimulation(dt) {
+  simTime += dt;
+  blinkTimer += dt;
+  const blinkCycle = blinkTimer % 4.2;
+  const blinkVal = (blinkCycle > 3.95 && blinkCycle < 4.12)
+    ? Math.sin(((blinkCycle - 3.95) / 0.17) * Math.PI)
+    : 0;
+  setExpressionValue('blink', blinkVal);
+
+  if (mixer && currentAnim !== 'tpose') mixer.update(dt);
+
+  if (currentVrm.springBoneManager) {
+    const wx = Math.sin(simTime * 1.55) * 0.40 + Math.sin(simTime * 3.1) * 0.12;
+    const wz = Math.cos(simTime * 1.05) * 0.18 - 0.08;
+    for (const j of currentVrm.springBoneManager.joints) {
+      if (/^V(?:11|12)_Soft_/.test(j.bone?.name || '')) continue;
+      const baseG = jointBaseGravity.get(j) ?? 0.45;
+      j.settings.gravityDir.set(wx, -1.0, wz).normalize();
+      j.settings.gravityPower = baseG * 1.15;
+    }
+  }
+  currentVrm.update(dt);
+}
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (currentVrm && dt > 0) {
+    const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
+    for (let i = 0; i < steps; i++) integrateSimulation(dt / steps);
+  }
+  controls.update();
+  composer.render();
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+  bloomPass.setSize(window.innerWidth, window.innerHeight);
+});
+
+animate();
+</script>
+</body>
+</html>
